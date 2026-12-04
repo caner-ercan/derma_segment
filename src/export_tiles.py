@@ -7,9 +7,10 @@
 Per slide:
   1. Alignment. The annotations were drawn on the OME-TIFF (Bio-Formats
      conversion of the MRXS); the tiles are read from the MRXS with OpenSlide.
-     The offset between the two is measured by phase correlation, first on
-     whole-slide thumbnails (~64x downsample), then refined near the
-     annotations (~4x). The offset is added to every annotation coordinate.
+     The OME-TIFF is a crop of the MRXS that starts 0-269 px before
+     OpenSlide's tissue bounds; the offset starts at the bounds origin and is
+     refined by phase correlation near the annotations (~16x, then ~4x).
+     It is added to every annotation coordinate (see measure_offset).
   2. ROIs. Annotation polygons are grouped into connected regions (gaps up to
      --merge-gap-um are bridged). Each region gets the smallest rectangle made
      of whole tiles that contains it, centred on the region; overlapping
@@ -220,31 +221,55 @@ def phase_shift(a, b):
     return int(dy), int(dx), ratio
 
 
-def measure_offset(mrxs, ome, centre_xy, coarse_ds=64, fine_ds=4, fine_px=2048):
-    """Offset (dx, dy) in level-0 px to ADD to OME coordinates to get MRXS ones."""
-    a, da = ome.thumb(coarse_ds)
-    b, db = mrxs.thumb(coarse_ds)
-    if abs(da - db) > 1e-3 * da:                       # bring to the same scale
-        b = np.asarray(Image.fromarray(b).resize(
-            (round(b.shape[1] * db / da), round(b.shape[0] * db / da)), Image.BILINEAR))
-    dy, dx, r1 = phase_shift(_darkness(a), _darkness(b))
-    cdx, cdy = dx * da, dy * da                         # level-0 px, OME -> MRXS
-
-    lo = ome.level_for(fine_ds)
-    lm = mrxs.level_for(fine_ds)
+def _refine(mrxs, ome, centre_xy, est, ds, px):
+    """Phase-correlate px x px windows at ~ds around centre_xy (OME coords),
+    MRXS window placed at centre + est. Returns (correction dx, dy in level-0 px, peak)."""
+    lo = ome.level_for(ds)
+    lm = mrxs.level_for(ds)
     d_o = ome._level_ds(lo)
     d_m = mrxs.s.level_downsamples[lm]
     cx, cy = centre_xy
-    half = fine_px * d_o / 2
-    a2 = ome.read(cx - half, cy - half, lo, fine_px, fine_px)
-    n_m = round(fine_px * d_o / d_m)
-    b2 = mrxs.read(cx - half + cdx, cy - half + cdy, lm, n_m, n_m)
-    if n_m != fine_px:
-        b2 = np.asarray(Image.fromarray(b2).resize((fine_px, fine_px), Image.BILINEAR))
-    fy, fx, r2 = phase_shift(_darkness(a2), _darkness(b2))
-    return {"dx": cdx + fx * d_o, "dy": cdy + fy * d_o,
-            "coarse": {"dx": cdx, "dy": cdy, "ds": da, "peak_ratio": r1},
-            "fine": {"dx": fx * d_o, "dy": fy * d_o, "ds": d_o, "peak_ratio": r2}}
+    half = px * d_o / 2
+    a = ome.read(cx - half, cy - half, lo, px, px)
+    n_m = round(px * d_o / d_m)
+    b = mrxs.read(cx - half + est[0], cy - half + est[1], lm, n_m, n_m)
+    if n_m != px:
+        b = np.asarray(Image.fromarray(b).resize((px, px), Image.BILINEAR))
+    fy, fx, r = phase_shift(_darkness(a), _darkness(b))
+    return fx * d_o, fy * d_o, r, d_o
+
+
+def measure_offset(mrxs, ome, centre_xy, min_peak, steps=((16, 1024), (4, 1024))):
+    """Offset (dx, dy) in level-0 px to ADD to OME coordinates to get MRXS ones.
+
+    Checked on all 33 slides: the Bio-Formats OME-TIFF is a crop of the MRXS
+    starting 0-269 px before OpenSlide's tissue bounds (the OME is exactly 269
+    px larger than the bounds in x and y). So the estimate starts at the
+    bounds origin and is refined by phase correlation near the annotations,
+    first at ~16x then at ~4x downsample; a refinement step is used only if
+    its peak is clear and its correction is small. The final offset must lie
+    within [-20, 300] px before the bounds origin, otherwise it is rejected.
+    """
+    p = mrxs.s.properties
+    bx = float(p.get("openslide.bounds-x", 0))
+    by = float(p.get("openslide.bounds-y", 0))
+    est = [bx, by]
+    out = {"bounds_xy": [bx, by], "steps": []}
+    max_corr = 400.0                                    # level-0 px, first step
+    for ds, px in steps:
+        cx, cy, r, d = _refine(mrxs, ome, centre_xy, est, ds, px)
+        used = r >= min_peak and abs(cx) <= max_corr and abs(cy) <= max_corr
+        out["steps"].append({"ds": d, "dx": cx, "dy": cy, "peak_ratio": r, "used": used})
+        if used:
+            est[0] += cx
+            est[1] += cy
+            max_corr = 2 * d                            # next step: only small tweaks
+    out["dx"], out["dy"] = est
+    before = (bx - est[0], by - est[1])
+    out["origin_before_bounds"] = list(before)
+    out["ok"] = (bool(out["steps"]) and out["steps"][0]["used"]
+                 and all(-20 <= v <= 300 for v in before))
+    return out
 
 
 # --------------------------------------------------------------------------- ROIs
@@ -362,18 +387,23 @@ def export_slide(slide_id, geojson, args):
     else:
         ome = OmeReader(os.path.join(args.slides_ome, f"{slide_id}.ome.tiff"))
         c = allg.representative_point()
-        align = measure_offset(mrxs, ome, (c.x, c.y))
+        align = measure_offset(mrxs, ome, (c.x, c.y), args.min_peak_ratio)
         align["ome_dims"] = list(ome.dims)
     align["mrxs_dims"] = list(mrxs.dims)
-    log(f"alignment OME->MRXS: dx={align['dx']:.1f} dy={align['dy']:.1f} px "
-        f"(coarse peak {align.get('coarse', {}).get('peak_ratio', float('nan')):.2f}, "
-        f"fine peak {align.get('fine', {}).get('peak_ratio', float('nan')):.2f})")
+    steps = "; ".join(f"ds{s['ds']:.0f}: ({s['dx']:.0f},{s['dy']:.0f}) peak {s['peak_ratio']:.1f}"
+                      f"{'' if s['used'] else ' NOT USED'}" for s in align.get("steps", []))
+    log(f"alignment OME->MRXS: dx={align['dx']:.1f} dy={align['dy']:.1f} px; "
+        f"bounds {align.get('bounds_xy')}; origin before bounds "
+        f"{[round(v) for v in align.get('origin_before_bounds', [])]}; {steps}")
     with open(os.path.join(out, "alignment.json"), "w") as fh:
         json.dump(align, fh, indent=2)
-    if not args.no_align and min(align["coarse"]["peak_ratio"],
-                                 align["fine"]["peak_ratio"]) < args.min_peak_ratio:
-        sys.exit(f"{slide_id}: alignment peak ratio below {args.min_peak_ratio}; "
-                 f"check {out}/alignment.json (use --no-align only if the readers agree)")
+    if not args.no_align and not align["ok"]:
+        sys.exit(f"{slide_id}: alignment not trusted; check {out}/alignment.json")
+
+    for sub in ("img", "mask"):                       # drop tiles of an earlier export
+        for f in os.listdir(os.path.join(out, sub)):
+            if f.startswith(slide_id) and f.endswith(".png"):
+                os.remove(os.path.join(out, sub, f))
 
     polys = shift_polys(polys, align["dx"], align["dy"])
     tile0 = args.tile_px * args.tile_mpp / mrxs.mpp            # tile size in level-0 px
