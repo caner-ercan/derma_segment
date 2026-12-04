@@ -267,7 +267,7 @@ def measure_offset(mrxs, ome, centre_xy, min_peak, steps=((16, 1024), (4, 1024))
     out["dx"], out["dy"] = est
     before = (bx - est[0], by - est[1])
     out["origin_before_bounds"] = list(before)
-    out["ok"] = (bool(out["steps"]) and out["steps"][0]["used"]
+    out["ok"] = (any(s["used"] for s in out["steps"])
                  and all(-20 <= v <= 300 for v in before))
     return out
 
