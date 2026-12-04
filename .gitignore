@@ -1,0 +1,30 @@
+# Data stays out of git: slide IDs may be clinical accession numbers.
+# Annotations go to the HPC with rsync (see paths.env).
+dermatopathology/
+derma_qp/
+*.geojson
+*.qpproj*
+slide_list.txt
+failed.txt
+download_slides.sh
+*.xlsx
+~$*
+
+# Weights, tiles, outputs
+*.h5
+*.pth
+*.pt
+*.ome.tiff
+*.tif
+*.tiff
+*.png
+outputs/
+runs/
+logs/
+
+# Misc
+.DS_Store
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.env.local

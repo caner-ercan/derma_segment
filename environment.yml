@@ -1,0 +1,32 @@
+# Conda env for derma_segment (HPC, GPU).
+#   module load miniforge3
+#   conda env create -f environment.yml
+# Versions follow BEACON's requirements.txt (TF 2.20, transformers 4.57).
+# transformers 5.x dropped TensorFlow models, so it stays <5.
+# HF TF models need Keras 2: tf-keras + TF_USE_LEGACY_KERAS=1 (set in paths.env).
+name: derma_segment
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - tensorflow[and-cuda]==2.20.0
+      - tf-keras==2.20.*
+      - transformers==4.57.6
+      - huggingface_hub
+      - numpy<2.3
+      - pandas
+      - scikit-learn
+      - Pillow
+      - albumentations==2.0.8
+      - opencv-python-headless
+      - openslide-python   # MRXS reader
+      - openslide-bin      # bundled OpenSlide library (no system install needed)
+      - tifffile           # OME-TIFF reads, for the coordinate check
+      - imagecodecs
+      - zarr<3
+      - shapely==2.1.2
+      - tqdm
+      - matplotlib
+      - python-dotenv
