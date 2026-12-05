@@ -27,6 +27,11 @@ sbatch $E -J spider_b0   slurm/train_gpu.sbatch src/pretrain_spider.py --run-nam
 sbatch $E -J armA_beacon slurm/train_gpu.sbatch src/train_seg.py --run-name armA_beacon --init beacon
 sbatch $E -J armB_spider slurm/train_gpu.sbatch src/train_seg.py --run-name armB_spider \
        --init $HPC_RUNS/spider_b0/spider_encoder_seg.h5
+
+# 4. Whole-slide inference with Arm A -> QuPath GeoJSON (cpu array, one task per MRXS)
+mkdir -p $HPC_PREDICTIONS/logs
+sbatch $E --array=0 slurm/infer_wsi.sbatch     # one slide first: check <slide>_qc.jpg
+sbatch $E slurm/infer_wsi.sbatch               # all 424 (finished slides skipped)
 ```
 
 | Script | What it does |
@@ -38,3 +43,4 @@ sbatch $E -J armB_spider slurm/train_gpu.sbatch src/train_seg.py --run-name armB
 | `src/seg_model.py` | model building, BEACON weight loading, head reset, metrics |
 | `src/pretrain_spider.py` | Arm B step 1: encoder tile classification on SPIDER |
 | `src/train_seg.py` | segmentation fine-tuning, 85:15 slide split, val IoU/Dice |
+| `src/infer_wsi.py` | whole-slide inference -> class map -> QuPath GeoJSON polygons |
